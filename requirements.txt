@@ -1,0 +1,3 @@
+# Seule dépendance : l'export Excel. Le client de l'API, la base et la ligne
+# de commande n'utilisent que la bibliothèque standard.
+openpyxl>=3.1

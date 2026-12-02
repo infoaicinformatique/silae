@@ -1,0 +1,12 @@
+# Synchronisation des effectifs Silae — lancée par silae-synchro.timer.
+# Adapter WorkingDirectory et User à l'installation.
+[Unit]
+Description=Synchronisation des effectifs Silae
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/silae
+EnvironmentFile=/opt/silae/.env
+ExecStart=/usr/bin/python3 -m silae synchronise-si-du
+User=silae

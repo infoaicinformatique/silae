@@ -1,0 +1,7 @@
+# Secrets de l'API Silae : jamais dans le dépôt.
+.env
+# Copie locale des salariés : données personnelles.
+data/
+*.xlsx
+__pycache__/
+*.pyc

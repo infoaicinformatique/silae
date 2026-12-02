@@ -1,0 +1,11 @@
+# Toutes les heures : `synchronise-si-du` ne contacte Silae qu'une fois par
+# jour (une heure après un échec), les autres passages ne font rien.
+[Unit]
+Description=Synchronisation des effectifs Silae (horaire)
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+
+[Install]
+WantedBy=timers.target
