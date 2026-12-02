@@ -23,7 +23,14 @@ ATTENDUS = {
     "ListeSalarieEmplois": ("dateDebut", "dateFin", "intituleEmploi", "emploiArchive",
                             "nomInterneEtablissement"),
     "ListeEtablissementsDossierPaie": ("nomInterne", "siret", "etablissementPrincipal"),
+    "SalarieSyntheseCarriere": ("identifiantEmploi", "typeContrat", "coeff1", "libelleCoeff1"),
 }
+
+# Ce que l'essai dit renseigné ou vide, salarié par salarié (sans les valeurs).
+REMPLISSAGE = (("civilité", "civilite"), ("naissance", "date_naissance"),
+               ("ville de naissance", "ville_naissance"), ("adresse", "adresse"),
+               ("téléphone", "telephone"), ("courriel", "mel"),
+               ("contrat", "type_contrat"), ("niveau", "niveau_echelon"))
 
 
 def _absents(element, nom):
@@ -78,6 +85,20 @@ def essai(cfg=None, nombre=3, jour=None, dire=print):
             dire(_conseil_appel(str(err)))
             continue
         try:
+            axes = api.axes_analytiques(cfg, dossier, jour)
+            titres = sorted({t for a in axes.values() for t in a})
+            if titres:
+                ok("axes analytiques : " + ", ".join(titres))
+            else:
+                dire("    [--] aucun axe analytique : division et service resteront vides")
+            for role, nom in (("division", cfg["axe_division"]), ("service", cfg["axe_service"])):
+                if titres and nom.casefold() not in {t.casefold() for t in titres}:
+                    ko(f"{role} : axe « {nom} » introuvable ; réglez SILAE_AXE_"
+                       f"{role.upper()} sur l'un de : {', '.join(titres)}")
+        except SilaeErreur as err:
+            axes = {}
+            ko(f"axes analytiques : {err} (division et service resteront vides)")
+        try:
             actifs = api.salaries_actifs(cfg, dossier, jour)
         except SilaeErreur as err:
             ko(f"salariés : {err}")
@@ -96,12 +117,12 @@ def essai(cfg=None, nombre=3, jour=None, dire=print):
         dire(f"  Échantillon de {len(echantillon)} salarié(s) :")
         debut = time.monotonic()
         for brut in echantillon:
-            _un_salarie(cfg, dossier, brut, jour, noms, ok, ko)
+            _un_salarie(cfg, dossier, brut, jour, noms, axes, ok, ko)
         if echantillon:
             par_salarie = (time.monotonic() - debut) / len(echantillon)
             dire(f"  Durée estimée de la synchronisation de ce dossier :"
                  f" ~{_duree(par_salarie * len(actifs))}"
-                 f" ({len(actifs)} × 2 appels, {par_salarie:.1f} s par salarié)")
+                 f" ({len(actifs)} × 3 appels, {par_salarie:.1f} s par salarié)")
 
     dire("")
     if problemes:
@@ -111,33 +132,43 @@ def essai(cfg=None, nombre=3, jour=None, dire=print):
     return problemes
 
 
-def _un_salarie(cfg, dossier, brut, jour, etablissements_connus, ok, ko):
+def _un_salarie(cfg, dossier, brut, jour, etablissements_connus, axes, ok, ko):
     matricule = str(brut.get("matriculeSalarie") or "").strip()
     if not matricule:
         ko("un salarié sans matricule dans ListeSalaries", 2)
         return
     try:
         f = api.fiche(cfg, dossier, matricule)
-        detail = api._garde(f)
         manque = _absents(f, "LectureInformationsSalarie")
-    except SilaeErreur as err:
-        ko(f"{matricule} : fiche : {err}", 2)
-        return
-    try:
         liste = api.emplois(cfg, dossier, matricule)
     except SilaeErreur as err:
-        ko(f"{matricule} : emplois : {err}", 2)
+        ko(f"{matricule} : {err}", 2)
         return
+    try:
+        synthese = api.synthese_carriere(cfg, dossier, matricule)
+    except SilaeErreur as err:
+        synthese = None
+        ko(f"{matricule} : synthèse de carrière : {err} (contrat et niveau resteront vides)", 2)
     emploi = api.emploi_en_cours(liste, jour) or {}
-    etab = (emploi.get("nomInterneEtablissement") or "").strip()
-    entree = api._date_lue(emploi.get("dateDebut"))
-    nom = f"{detail['nom']} {detail['prenom']}".strip() or (brut.get("nomAffiche") or "?")
-    ok(f"{matricule} {nom} — {emploi.get('intituleEmploi') or 'emploi ?'} — {etab or '?'}"
-       f" — entrée {entree.isoformat() if entree else '?'}"
-       f" — courriel {'oui' if detail['mel'] or detail['mel_perso'] else 'non'},"
-       f" téléphone {'oui' if detail['telephone'] else 'non'}", 2)
+    ident = dict(api._garde(f), **api._garde_carriere(
+        api._element_courant(synthese or [], emploi)))
+    etab = api._texte(emploi, "nomInterneEtablissement")
+    a = axes.get(matricule, {})
+    rempli = [n for n, cle in REMPLISSAGE if ident.get(cle)]
+    vides = [n for n, cle in REMPLISSAGE if not ident.get(cle)]
+    nom = f"{ident['nom']} {ident['prenom']}".strip() or (brut.get("nomAffiche") or "?")
+    ok(f"{matricule} {nom} — {emploi.get('intituleEmploi') or 'fonction ?'} — {etab or '?'}"
+       f" — {ident['type_contrat'] or 'contrat ?'}"
+       f" — division {api._axe(a, cfg['axe_division']) or '?'},"
+       f" service {api._axe(a, cfg['axe_service']) or '?'}", 2)
+    if vides:
+        ok("renseigné : " + (", ".join(rempli) or "rien") + " ; vide dans Silae : "
+           + ", ".join(vides), 3)
     if manque:
         ko("fiche : champ(s) absent(s) de la réponse : " + ", ".join(manque), 3)
+    if synthese and _absents(synthese[0], "SalarieSyntheseCarriere"):
+        ko("synthèse : champ(s) absent(s) de la réponse : "
+           + ", ".join(_absents(synthese[0], "SalarieSyntheseCarriere")), 3)
     if not liste:
         ko("aucun emploi renvoyé : établissement inconnu", 3)
     elif _absents(liste[0], "ListeSalarieEmplois"):

@@ -5,6 +5,7 @@
                              sur NOMBRE salariés par dossier (3 par défaut)
   synchronise                recopie les salariés actifs depuis Silae
   synchronise-si-du          idem, au plus une fois par jour (tâche planifiée)
+  serveur                    petite API HTTP en lecture seule (voir silae/serveur.py)
   effectifs                  effectif par établissement
   liste [ETABLISSEMENT]      salariés, éventuellement d'un seul établissement
   export FICHIER.xlsx [ETAB] classeur Excel des salariés
@@ -76,6 +77,9 @@ def main(argv=None):
         if resume:
             print(resume)
         return 0
+    if cmd == "serveur":
+        from . import serveur
+        return serveur.lance()
     if cmd == "effectifs":
         return _effectifs()
     if cmd == "liste":

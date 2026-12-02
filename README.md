@@ -1,14 +1,24 @@
-# Silae — effectifs par établissement
+# Silae — connecteur d'identité des salariés
 
-Lit dans la paie **Silae**, par son API REST officielle, **qui travaille où** :
-les salariés actifs de chaque établissement, avec leur nom, prénom, emploi,
-courriel professionnel et personnel, téléphone et date d'entrée.
+Connecteur léger qui lit dans la paie **Silae**, par son API REST officielle,
+l'identité des salariés actifs, en garde une copie locale (SQLite) et la sert
+par une **petite API HTTP en lecture seule**.
 
-**Aucun montant n'est lu.** Le numéro de sécurité sociale, la date de naissance,
-la nationalité et l'adresse postale, présents dans la fiche Silae, ne sont
-jamais enregistrés (`silae/api.py`, `CHAMPS` / `_garde`).
+| Donnée | Source Silae |
+|---|---|
+| Matricule, civilité, nom, prénom | `LectureInformationsSalarie` |
+| Adresse (voie, complément, code postal, ville, pays) | idem |
+| Date et ville de naissance | idem |
+| Téléphone, courriel pro et perso | idem |
+| Site (établissement), fonction, dates d'entrée et de sortie | `ListeSalarieEmplois` (emploi en cours) + début du contrat de la fiche |
+| Type de contrat, niveau-échelon | `SalarieSyntheseCarriere` (coefficients de la convention collective) |
+| Division, service | `LectureAxesAnalytiquesSalaries` (axes analytiques, noms réglables) |
 
-Pas de serveur web : une ligne de commande et une base SQLite locale.
+**Jamais enregistrés** : numéro de sécurité sociale, nationalité, titre de
+séjour, situation familiale, contact d'urgence, données de santé, salaire et
+taux horaire, bien que présents dans les réponses Silae (liste blanche :
+`silae/api.py`, `_garde` / `_garde_carriere`). La date de sortie est la fin
+prévue de l'emploi en cours (CDD…), vide pour un CDI.
 
 ## Installation
 
@@ -34,7 +44,8 @@ python3 -m silae synchronise           # recopie les salariés actifs
 python3 -m silae effectifs             # effectif par établissement
 python3 -m silae liste                 # tous les salariés
 python3 -m silae liste "Cuisine"       # ceux d'un établissement
-python3 -m silae export effectifs.xlsx # classeur Excel
+python3 -m silae export effectifs.xlsx # classeur Excel (toutes les colonnes)
+python3 -m silae serveur               # API HTTP locale (voir plus bas)
 python3 -m silae libelle 12345 "ETAB NORD" "Agence de Nice"   # nom d'affichage
 ```
 
@@ -57,6 +68,41 @@ pendant la maintenance nocturne de Silae (1 h – 5 h, heure de Paris).
 3. Quand le bilan dit « tout passe » : `python3 -m silae synchronise`, puis
    `effectifs` pour comparer avec les effectifs connus dans Silae.
 
+## API HTTP
+
+`python3 -m silae serveur` (ou `deploy/silae-api.service`) écoute sur
+`127.0.0.1:8765`. Elle lit la copie locale, jamais Silae : elle répond même
+pendant une panne de Silae. Toutes les routes sauf `/sante` exigent
+`Authorization: Bearer <SILAE_API_JETON>` ; sans jeton configuré, le serveur
+ne démarre pas.
+
+| Route | Réponse |
+|---|---|
+| `GET /sante` | dernière synchronisation, nombre de salariés (sans jeton) |
+| `GET /salaries` | tous les salariés ; `?etablissement=…`, `?q=…` (nom, prénom, matricule, courriel) |
+| `GET /salaries/{matricule}` | un salarié (`?dossier=…` si le matricule existe dans plusieurs dossiers) |
+| `GET /etablissements` | établissements et effectifs |
+
+```bash
+curl -H "Authorization: Bearer $SILAE_API_JETON" http://127.0.0.1:8765/salaries/00042
+```
+
+```json
+{"matricule": "00042", "dossier": "12345", "civilite": "Mme", "nom": "Martin",
+ "prenom": "Léa", "date_naissance": "1985-05-01", "ville_naissance": "Lyon",
+ "adresse": "12 B rue des Lilas", "complement_adresse": "", "code_postal": "06000",
+ "ville": "Nice", "pays": "France", "telephone": "0600000000",
+ "mel": "lea@exemple.fr", "mel_perso": "", "site": "Agence de Nice",
+ "etablissement": "ETAB NORD", "siret": "…", "division": "Sud", "service": "Salle",
+ "fonction": "Serveuse", "type_contrat": "CDI", "niveau_echelon": "Niveau III, Échelon 2",
+ "date_entree": "2023-06-15", "date_sortie": "", "axes": {"Division": "Sud",
+ "Service": "Salle"}, "vu_le": "2026-12-02 06:00:00"}
+```
+
+Lecture seule (toute autre méthode : 405). Le journal ne garde que la
+méthode, le chemin sans paramètres et le statut. Pour l'exposer au-delà de la
+machine : derrière un proxy HTTPS seulement (`SILAE_API_HOTE`).
+
 ## Comment ça se comporte
 
 - **Copie du jour, pas d'archive** : chaque dossier est réécrit en entier, un
@@ -67,8 +113,10 @@ pendant la maintenance nocturne de Silae (1 h – 5 h, heure de Paris).
   ou si Silae renvoie soudain zéro salarié pour un dossier qui en comptait.
 - **L'établissement est celui de l'emploi en cours** (commencé, pas terminé,
   pas archivé ; à défaut le plus récent) — jamais le premier de la liste.
-- **Une fiche illisible n'écarte personne** : le salarié garde le nom et les
-  courriels de la liste, et l'incident est compté dans le résumé.
+- **Un appel illisible n'écarte personne** : sans fiche, le salarié garde le
+  nom et les courriels de la liste ; sans synthèse de carrière, contrat et
+  niveau restent vides ; sans axes analytiques, division et service restent
+  vides. L'incident est compté dans le résumé.
 - Le jeton OAuth2 est réutilisé pendant son heure de validité (Silae limite la
   délivrance à 60 jetons par minute). Silae est en maintenance chaque nuit de
   1 h à 5 h : éviter d'y planifier la synchronisation.
@@ -84,10 +132,12 @@ Base `https://payroll-api.silae.fr/payroll`, POST JSON, en-têtes
 | `/v1/InfosSalaries/ListeSalaries` | salariés actifs à la date du jour |
 | `/v1/InfosSalaries/LectureInformationsSalarie` | nom, prénom, courriels, téléphone |
 | `/v1/SalarieEmplois/ListeSalarieEmplois` | emploi et établissement (`typeEmplois` 1 : en cours et archivés) |
+| `/v1/InfosSalaries/SalarieSyntheseCarriere` | type de contrat, niveau-échelon |
+| `/v1/AxesAnalytiques/LectureAxesAnalytiquesSalaries` | division, service (un appel par dossier) |
 
 Formats revérifiés le 2026-12-02 contre la documentation en ligne
 (silae-api.document360.io) ; les adresses d'authentification, le scope et
-l'API répondent. Deux appels par salarié : prévoir quelques minutes pour
+l'API répondent. Trois appels par salarié : prévoir quelques minutes pour
 quelques centaines de salariés. **Pas encore éprouvé avec de vrais accès** :
 c'est le rôle de `essai`.
 
