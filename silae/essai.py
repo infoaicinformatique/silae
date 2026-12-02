@@ -19,8 +19,9 @@ from .api import SilaeErreur
 # Champs dont la synchronisation se sert, par réponse.
 ATTENDUS = {
     "ListeSalaries": ("matriculeSalarie", "nomAffiche", "mel", "melPerso"),
-    "LectureInformationsSalarie": ("nomUsuel", "prenom", "mel", "melPerso", "telPortable"),
-    "ListeSalarieEmplois": ("dateDebut", "dateFin", "intituleEmploi", "emploiArchive",
+    "LectureInformationsSalarie": ("nomUsuel", "prenom", "mel", "melPerso", "telPortable",
+                                   "emplois"),
+    "emplois de la fiche": ("dateDebut", "dateDebutContrat", "dateFin", "intituleEmploi", "emploiArchive",
                             "nomInterneEtablissement"),
     "ListeEtablissementsDossierPaie": ("nomInterne", "siret", "etablissementPrincipal"),
     "SalarieSyntheseCarriere": ("identifiantEmploi", "typeContrat", "coeff1", "libelleCoeff1"),
@@ -122,7 +123,7 @@ def essai(cfg=None, nombre=3, jour=None, dire=print):
             par_salarie = (time.monotonic() - debut) / len(echantillon)
             dire(f"  Durée estimée de la synchronisation de ce dossier :"
                  f" ~{_duree(par_salarie * len(actifs))}"
-                 f" ({len(actifs)} × 3 appels, {par_salarie:.1f} s par salarié)")
+                 f" ({len(actifs)} × 2 appels, {par_salarie:.1f} s par salarié)")
 
     dire("")
     if problemes:
@@ -140,7 +141,7 @@ def _un_salarie(cfg, dossier, brut, jour, etablissements_connus, axes, ok, ko):
     try:
         f = api.fiche(cfg, dossier, matricule)
         manque = _absents(f, "LectureInformationsSalarie")
-        liste = api.emplois(cfg, dossier, matricule)
+        liste = f.get("emplois") or []
     except SilaeErreur as err:
         ko(f"{matricule} : {err}", 2)
         return
@@ -171,9 +172,9 @@ def _un_salarie(cfg, dossier, brut, jour, etablissements_connus, axes, ok, ko):
            + ", ".join(_absents(synthese[0], "SalarieSyntheseCarriere")), 3)
     if not liste:
         ko("aucun emploi renvoyé : établissement inconnu", 3)
-    elif _absents(liste[0], "ListeSalarieEmplois"):
-        ko("emplois : champ(s) absent(s) de la réponse : "
-           + ", ".join(_absents(liste[0], "ListeSalarieEmplois")), 3)
+    elif _absents(liste[0], "emplois de la fiche"):
+        ko("emplois de la fiche : champ(s) absent(s) de la réponse : "
+           + ", ".join(_absents(liste[0], "emplois de la fiche")), 3)
     if etab and etab not in etablissements_connus:
         ko(f"établissement « {etab} » absent de la liste des établissements"
            " (l'effectif ne le comptera pas)", 3)

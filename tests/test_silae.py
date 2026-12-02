@@ -58,8 +58,9 @@ class FauxSilae:
                 {"civilite": 2, "dateNaissance": "1985-05-01T00:00:00",
                  "communeNaissance": "Lyon", "numVoie": "12", "btqc": "B",
                  "nomVoie": "rue des Lilas", "codePostal": "06000", "nomVille": "Nice",
-                 "nomPays": "France", "emplois": [{"identifiantEmploi": 1,
-                                                   "dateDebutContrat": "2023-06-15T00:00:00"}]},
+                 "nomPays": "France",
+                 "emplois": [dict(e, dateDebutContrat="2023-06-15T00:00:00")
+                             for e in self.salaries[req["matricule"]][1]]},
                 **self.salaries[req["matricule"]][0],
                 numeroSecuriteSociale=NIR, paysNationalite="Pays secret",
                 titreSejourNumOrdre="TS-SECRET", personneAContacterUrgenceNom="Urgence")}
@@ -75,8 +76,6 @@ class FauxSilae:
                     {"titreCategorie": "DIVISION", "libelleSousCategorie": "Sud"},
                     {"titreCategorie": "Service", "sousCategorieParDefaut": "Salle"}]}
                 for m in self.salaries]}
-        elif chemin.endswith("ListeSalarieEmplois"):
-            rep = {"listeSalarieEmplois": self.salaries[req["matriculeSalarie"]][1]}
         else:
             return 404, b"{}"
         rep = {self.renomme.get(k, k): v for k, v in rep.items()}
@@ -210,7 +209,8 @@ class SynchronisationTest(_Base):
         self.assertIn("incomplète", resume)
         s = self._salaries()["M1"]
         self.assertEqual(s["nom"], "MARTIN")
-        self.assertEqual(s["etablissement"], "Cuisine")
+        self.assertEqual(s["etablissement"], "", "l'emploi est dans la fiche illisible")
+        self.assertEqual(s["type_contrat"], "CDI")
 
     def test_le_libelle_survit_a_la_synchronisation(self):
         self._sync(FauxSilae(_deux()))
@@ -233,7 +233,23 @@ class SynchronisationTest(_Base):
         corps = dict(faux.corps)
         self.assertEqual(corps["/v1/InfosSalaries/ListeSalaries"]["listeSalariesOptions"],
                          {"optionActifALaDate": "2026-12-02T00:00:00"})
-        self.assertEqual(corps["/v1/SalarieEmplois/ListeSalarieEmplois"]["typeEmplois"], 1)
+
+    def test_seules_des_lectures_sont_appelees(self):
+        faux = FauxSilae(_deux())
+        self._sync(faux)
+        self.assertEqual({c for c, _ in faux.appels}, set(api.LECTURES))
+        self.assertNotIn("/v1/SalarieEmplois/ListeSalarieEmplois", api.LECTURES,
+                         "elle initialise l'identifiant emploi dans Silae : une écriture")
+
+    def test_un_appel_d_ecriture_est_refuse_sans_contacter_silae(self):
+        faux = FauxSilae(_deux())
+        for chemin in ("/v1/SalarieEmplois/CreationSalarieEmplois",
+                       "/v1/SalarieEmplois/ListeSalarieEmplois",
+                       "/v1/InfosSalaries/ListeSalaries/../ModificationTeletravailFicheSalarie"):
+            with mock.patch.object(api, "_http", faux), \
+                    self.assertRaises(api.EcritureInterdite):
+                api.appel(self.cfg, chemin, {}, "D1")
+        self.assertEqual((faux.appels, faux.jetons), ([], 0), "ni appel ni jeton")
 
     def test_une_reponse_mal_formee_ne_vide_rien(self):
         self._sync(FauxSilae(_deux()))

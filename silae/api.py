@@ -1,7 +1,7 @@
 """Client de l'API REST « Silae Paie » : l'identité des salariés actifs.
 
 Lit, pour chaque dossier de paie, les établissements, les salariés actifs à
-une date, puis pour chacun sa fiche, son emploi en cours, sa synthèse de
+une date, puis pour chacun sa fiche (avec son emploi), sa synthèse de
 carrière (contrat, classification) ; et par dossier les axes analytiques
 (division, service). Aucun montant n'est gardé.
 Documentation officielle : https://silae-api.document360.io
@@ -10,6 +10,11 @@ Documentation officielle : https://silae-api.document360.io
   jeton réutilisé tant qu'il vit (Silae limite à 60 jetons par minute).
 - Chaque appel est un POST JSON sur `payroll-api.silae.fr/payroll`, avec les
   en-têtes `Authorization`, `Ocp-Apim-Subscription-Key` et `dossiers`.
+- **Lecture seule, sens unique Silae → extérieur** : `appel()` refuse tout
+  chemin absent de `LECTURES`, avant même de demander un jeton. Rien ne peut
+  être écrit dans Silae par ce code. `ListeSalarieEmplois` n'y figure pas :
+  sa documentation dit qu'elle « initialise l'identifiant emploi » dans la
+  fiche — une écriture ; l'emploi en cours est lu dans la fiche.
 - **Liste blanche** (`_garde`, `_garde_carriere`) : la fiche Silae porte le
   numéro de sécurité sociale, la nationalité, le titre de séjour…, la
   synthèse de carrière porte le salaire : rien de cela n'en sort.
@@ -175,8 +180,28 @@ def oublie_jeton():
         _jeton.update(valeur=None, expire=0.0, client=None)
 
 
+# Les seuls appels permis : des lectures (groupe de fonctions DATA001 de
+# Silae ; les écritures sont dans MODIF01). Ajouter un chemin ici, c'est
+# vérifier d'abord dans la documentation qu'il ne modifie rien.
+LECTURES = frozenset({
+    "/v1/FicheSociete/ListeEtablissementsDossierPaie",
+    "/v1/InfosSalaries/ListeSalaries",
+    "/v1/InfosSalaries/LectureInformationsSalarie",
+    "/v1/InfosSalaries/SalarieSyntheseCarriere",
+    "/v1/AxesAnalytiques/LectureAxesAnalytiquesSalaries",
+})
+
+
+class EcritureInterdite(SilaeErreur):
+    """Appel hors de `LECTURES` : refusé sans contacter Silae."""
+
+
 def appel(cfg, chemin, corps, dossier=None):
-    """POST JSON sur `<url_api><chemin>` ; renvoie la réponse décodée."""
+    """POST JSON sur `<url_api><chemin>` ; renvoie la réponse décodée. Le
+    verbe est POST pour toutes les fonctions Silae, lectures comprises : c'est
+    `LECTURES` qui garantit qu'on ne fait que lire."""
+    if chemin not in LECTURES:
+        raise EcritureInterdite(f"{chemin} : appel refusé, ce connecteur ne fait que lire Silae")
     entetes = {
         "Authorization": "Bearer " + _jeton_acces(cfg),
         "Ocp-Apim-Subscription-Key": cfg["cle"],
@@ -282,15 +307,6 @@ def emploi_en_cours(emplois, jour):
 
     candidats = [e for e in emplois if courant(e)] or list(emplois)
     return max(candidats, key=debut) if candidats else None
-
-
-def emplois(cfg, dossier, matricule):
-    """Emplois en cours ET archivés (`typeEmplois` 1) : `emploi_en_cours`
-    choisit, et retombe sur le plus récent si aucun n'est en cours."""
-    chemin = "/v1/SalarieEmplois/ListeSalarieEmplois"
-    rep = appel(cfg, chemin, {"typeEmplois": 1, "matriculeSalarie": matricule,
-                              "numeroDossier": dossier}, dossier)
-    return _liste(rep, "listeSalarieEmplois", chemin)
 
 
 def synthese_carriere(cfg, dossier, matricule):
@@ -416,11 +432,7 @@ def _salarie(cfg, dossier, base, jour, axes=None):
                       if v or k not in ("mel", "mel_perso")})
     except SilaeErreur as err:
         problemes.append(f"{matricule} (fiche) : {err}")
-    emploi = None
-    try:
-        emploi = emploi_en_cours(emplois(cfg, dossier, matricule), jour)
-    except SilaeErreur as err:
-        problemes.append(f"{matricule} (emplois) : {err}")
+    emploi = emploi_en_cours((brute or {}).get("emplois") or [], jour)
     try:
         ligne.update(_garde_carriere(
             _element_courant(synthese_carriere(cfg, dossier, matricule), emploi)))
