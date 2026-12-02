@@ -15,7 +15,7 @@ from datetime import date, datetime, timedelta
 
 from . import api
 from .api import SilaeErreur
-from .stockage import base, dernier_etat
+from .stockage import COLONNES, base, dernier_etat
 
 PERIODE_H = 24                   # une synchronisation par jour suffit
 REESSAI_H = 1                    # après un échec, on retente plus tôt
@@ -28,8 +28,13 @@ def synchronise_dossier(cfg, dossier, jour=None):
     jour = jour or date.today()
     etabs = api.etablissements(cfg, dossier)
     lignes, problemes = [], []
+    try:
+        axes = api.axes_analytiques(cfg, dossier, jour)
+    except SilaeErreur as err:          # division et service resteront vides
+        axes = {}
+        problemes.append(f"axes analytiques : {err}")
     for brut in api.salaries_actifs(cfg, dossier, jour):
-        ligne, probleme = api._salarie(cfg, dossier, brut, jour)
+        ligne, probleme = api._salarie(cfg, dossier, brut, jour, axes)
         if ligne:
             lignes.append(ligne)
         if probleme:
@@ -54,11 +59,11 @@ def synchronise_dossier(cfg, dossier, jour=None):
                 f"DELETE FROM etablissements WHERE dossier=? AND nom_interne NOT IN"
                 f" ({','.join('?' * len(noms))})", (dossier, *noms))
         conn.execute("DELETE FROM salaries WHERE dossier=?", (dossier,))
+        cols = ("dossier", "matricule", "nom", "prenom", "mel", "mel_perso", "telephone",
+                "emploi", "etablissement", "date_entree") + COLONNES
         conn.executemany(
-            "INSERT INTO salaries (dossier, matricule, nom, prenom, mel, mel_perso,"
-            " telephone, emploi, etablissement, date_entree, vu_le)"
-            " VALUES (:dossier, :matricule, :nom, :prenom, :mel, :mel_perso, :telephone,"
-            " :emploi, :etablissement, :date_entree, datetime('now'))", lignes)
+            f"INSERT INTO salaries ({', '.join(cols)}, vu_le)"
+            f" VALUES ({', '.join(':' + c for c in cols)}, datetime('now'))", lignes)
         conn.commit()
     return len(lignes), problemes
 

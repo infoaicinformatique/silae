@@ -1,0 +1,19 @@
+# API HTTP d'identité, en lecture seule sur la base locale.
+# Adapter WorkingDirectory et User à l'installation (mêmes que silae-synchro).
+[Unit]
+Description=API d'identité Silae (lecture seule)
+After=network-online.target
+
+[Service]
+WorkingDirectory=/opt/silae
+EnvironmentFile=/opt/silae/.env
+ExecStart=/usr/bin/python3 -m silae serveur
+User=silae
+Restart=on-failure
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/opt/silae/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

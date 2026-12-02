@@ -54,10 +54,27 @@ class FauxSilae:
                  "numeroSecuriteSociale": NIR}
                 for m, (f, _) in self.salaries.items()]}
         elif chemin.endswith("LectureInformationsSalarie"):
-            rep = {"salarie": dict(self.salaries[req["matricule"]][0],
-                                   numeroSecuriteSociale=NIR,
-                                   dateNaissance="1985-05-01T00:00:00",
-                                   nomVoie="rue secrète")}
+            rep = {"salarie": dict(
+                {"civilite": 2, "dateNaissance": "1985-05-01T00:00:00",
+                 "communeNaissance": "Lyon", "numVoie": "12", "btqc": "B",
+                 "nomVoie": "rue des Lilas", "codePostal": "06000", "nomVille": "Nice",
+                 "nomPays": "France", "emplois": [{"identifiantEmploi": 1,
+                                                   "dateDebutContrat": "2023-06-15T00:00:00"}]},
+                **self.salaries[req["matricule"]][0],
+                numeroSecuriteSociale=NIR, paysNationalite="Pays secret",
+                titreSejourNumOrdre="TS-SECRET", personneAContacterUrgenceNom="Urgence")}
+        elif chemin.endswith("SalarieSyntheseCarriere"):
+            rep = {"syntheseCarriere": [
+                {"identifiantEmploi": 1, "dateDebut": "2024-01-01T00:00:00",
+                 "typeContrat": "CDI", "salaireDeBase": 98765.43, "salaireDeBaseETP": 98765.43,
+                 "tauxHeuresNormales": 54.32, "libelleCoeff1": "Niveau", "coeff1": "III",
+                 "libelleCoeff2": "Échelon", "coeff2": "2", "coeff3": "", "coeff4": None}]}
+        elif chemin.endswith("LectureAxesAnalytiquesSalaries"):
+            rep = {"axesAnalytiqueSalarie": [
+                {"matriculeSalarie": m, "affectationAnalytique": [
+                    {"titreCategorie": "DIVISION", "libelleSousCategorie": "Sud"},
+                    {"titreCategorie": "Service", "sousCategorieParDefaut": "Salle"}]}
+                for m in self.salaries]}
         elif chemin.endswith("ListeSalarieEmplois"):
             rep = {"listeSalarieEmplois": self.salaries[req["matriculeSalarie"]][1]}
         else:
@@ -144,15 +161,23 @@ class SynchronisationTest(_Base):
         with stockage.base() as conn:
             cols = [r[1] for r in conn.execute("PRAGMA table_info(salaries)")]
             texte = repr([tuple(r) for r in conn.execute("SELECT * FROM salaries")])
-        for interdit in ("numero", "naissance", "adresse", "voie", "nir"):
+        for interdit in ("numero", "secu", "nir", "nationalit", "sejour", "salaire",
+                         "taux", "urgence"):
             self.assertFalse([c for c in cols if interdit in c.lower()], interdit)
-        self.assertNotIn(NIR, texte)
-        self.assertNotIn("rue secrète", texte)
-        self.assertNotIn("1985", texte)
+        for secret in (NIR, "Pays secret", "TS-SECRET", "98765", "54.32", "Urgence"):
+            self.assertNotIn(secret, texte)
         s = self._salaries()["M1"]
         self.assertEqual((s["nom"], s["prenom"], s["mel_perso"], s["etablissement"]),
                          ("Martin", "Léa", "lea@perso.example", "Cuisine"))
-        self.assertEqual(s["date_entree"], "2024-01-01")
+        self.assertEqual(s["date_entree"], "2023-06-15", "début du contrat, pas de l'avenant")
+        self.assertEqual(
+            {k: s[k] for k in ("civilite", "date_naissance", "ville_naissance", "adresse",
+                               "code_postal", "ville", "pays", "type_contrat",
+                               "niveau_echelon", "division", "service", "emploi")},
+            {"civilite": "Mme", "date_naissance": "1985-05-01", "ville_naissance": "Lyon",
+             "adresse": "12 B rue des Lilas", "code_postal": "06000", "ville": "Nice",
+             "pays": "France", "type_contrat": "CDI", "niveau_echelon": "Niveau III, Échelon 2",
+             "division": "Sud", "service": "Salle", "emploi": "Serveur"})
 
     def test_les_entetes_de_l_api(self):
         faux = FauxSilae(_deux())
@@ -228,6 +253,37 @@ class SynchronisationTest(_Base):
         self.assertIn("0 salarié", self._sync(FauxSilae({})))
         self.assertEqual(stockage.dernier_etat()["dernier_ok"], 1)
 
+    def test_les_noms_d_axes_se_reglent(self):
+        self.cfg = api.get_config(dict(ENV, SILAE_AXE_DIVISION="Service",
+                                       SILAE_AXE_SERVICE="Inconnu"))
+        self._sync(FauxSilae(_deux()))
+        s = self._salaries()["M1"]
+        self.assertEqual((s["division"], s["service"]), ("Salle", ""))
+        self.assertEqual(json.loads(s["axes"]), {"DIVISION": "Sud", "Service": "Salle"})
+
+    def test_sans_axes_ni_carriere_le_salarie_reste(self):
+        resume = self._sync(FauxSilae(_deux(), pannes={
+            "/v1/AxesAnalytiques/LectureAxesAnalytiquesSalaries",
+            "/v1/InfosSalaries/SalarieSyntheseCarriere"}))
+        self.assertIn("2 salarié(s)", resume)
+        self.assertIn("axes analytiques", resume)
+        s = self._salaries()["M1"]
+        self.assertEqual((s["division"], s["type_contrat"], s["nom"]), ("", "", "Martin"))
+
+    def test_une_ancienne_base_est_completee(self):
+        import sqlite3
+        conn = sqlite3.connect(stockage.chemin())
+        conn.execute("CREATE TABLE salaries (dossier TEXT NOT NULL, matricule TEXT NOT NULL,"
+                     " nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '',"
+                     " mel TEXT NOT NULL DEFAULT '', mel_perso TEXT NOT NULL DEFAULT '',"
+                     " telephone TEXT NOT NULL DEFAULT '', emploi TEXT NOT NULL DEFAULT '',"
+                     " etablissement TEXT NOT NULL DEFAULT '', date_entree TEXT NOT NULL"
+                     " DEFAULT '', vu_le TEXT NOT NULL, PRIMARY KEY (dossier, matricule))")
+        conn.commit()
+        conn.close()
+        self._sync(FauxSilae(_deux()))
+        self.assertEqual(self._salaries()["M2"]["ville"], "Nice")
+
 
 class MaintenanceTest(_Base):
 
@@ -295,6 +351,90 @@ class EssaiTest(_Base):
         with mock.patch.dict(os.environ, {k: "" for k in ENV}), mock.patch("sys.stdout"):
             self.assertEqual(main(["essai"]), 1)
 
+    def test_l_essai_montre_axes_et_contrat(self):
+        n, texte = self._essai(FauxSilae(_deux()))
+        self.assertIn("axes analytiques : DIVISION, Service", texte)
+        self.assertIn("CDI — division Sud, service Salle", texte)
+        for secret in ("98765", "Pays secret", "TS-SECRET", "1985", "Lilas"):
+            self.assertNotIn(secret, texte, "l'essai ne montre pas les valeurs sensibles")
+
+    def test_l_essai_signale_un_axe_introuvable(self):
+        self.cfg = api.get_config(dict(ENV, SILAE_AXE_SERVICE="Equipe"))
+        n, texte = self._essai(FauxSilae(_deux()))
+        self.assertEqual(n, 1)
+        self.assertIn("réglez SILAE_AXE_SERVICE", texte)
+
+
+class ServeurTest(_Base):
+    JETON = "j" * 32
+
+    def setUp(self):
+        super().setUp()
+        self._sync(FauxSilae(_deux()))
+        import threading
+        from silae import serveur
+        self.serveur = serveur.cree({"hote": "127.0.0.1", "port": 0, "jeton": self.JETON})
+        self.url = "http://127.0.0.1:%d" % self.serveur.server_address[1]
+        threading.Thread(target=self.serveur.serve_forever, daemon=True).start()
+        self.journal = mock.patch("sys.stderr")
+        self.journal.start()
+
+    def tearDown(self):
+        self.journal.stop()
+        self.serveur.shutdown()
+        self.serveur.server_close()
+        super().tearDown()
+
+    def _get(self, chemin, jeton=JETON, methode="GET"):
+        import urllib.error
+        import urllib.request
+        req = urllib.request.Request(self.url + chemin, method=methode,
+                                     headers={"Authorization": "Bearer " + jeton} if jeton else {})
+        try:
+            with urllib.request.urlopen(req, timeout=5) as rep:
+                return rep.status, json.loads(rep.read())
+        except urllib.error.HTTPError as err:
+            return err.code, json.loads(err.read())
+
+    def test_jeton_obligatoire(self):
+        self.assertEqual(self._get("/salaries", jeton=None)[0], 401)
+        self.assertEqual(self._get("/salaries", jeton="faux")[0], 401)
+        statut, corps = self._get("/sante", jeton=None)
+        self.assertEqual((statut, corps["salaries"], corps["dernier_ok"]), (200, 2, True))
+        self.assertNotIn("nom", json.dumps(corps).replace("salaries", ""))
+
+    def test_un_salarie_complet(self):
+        statut, s = self._get("/salaries/M1")
+        self.assertEqual(statut, 200)
+        self.assertEqual(
+            {k: s[k] for k in ("matricule", "civilite", "nom", "prenom", "site", "division",
+                               "service", "fonction", "type_contrat", "niveau_echelon",
+                               "date_entree", "date_naissance", "ville_naissance", "adresse",
+                               "code_postal", "ville", "telephone", "mel")},
+            {"matricule": "M1", "civilite": "Mme", "nom": "Martin", "prenom": "Léa",
+             "site": "Cuisine", "division": "Sud", "service": "Salle", "fonction": "Serveur",
+             "type_contrat": "CDI", "niveau_echelon": "Niveau III, Échelon 2",
+             "date_entree": "2023-06-15", "date_naissance": "1985-05-01",
+             "ville_naissance": "Lyon", "adresse": "12 B rue des Lilas",
+             "code_postal": "06000", "ville": "Nice", "telephone": "0600000000",
+             "mel": "léa@pro.example"})
+        self.assertEqual(s["axes"], {"DIVISION": "Sud", "Service": "Salle"})
+        self.assertNotIn(NIR, json.dumps(s))
+        self.assertEqual(self._get("/salaries/INCONNU")[0], 404)
+
+    def test_liste_filtres_et_lecture_seule(self):
+        self.assertEqual(len(self._get("/salaries")[1]), 2)
+        self.assertEqual([s["matricule"] for s in self._get("/salaries?etablissement=plage")[1]],
+                         ["M2"])
+        self.assertEqual([s["matricule"] for s in self._get("/salaries?q=durand")[1]], ["M2"])
+        self.assertEqual(self._get("/etablissements")[1]["etablissements"][0]["effectif"], 1)
+        self.assertEqual(self._get("/salaries", methode="DELETE")[0], 405)
+
+    def test_pas_de_demarrage_sans_jeton_sur(self):
+        from silae import serveur
+        with self.assertRaises(ValueError):
+            serveur.cree({"hote": "127.0.0.1", "port": 0, "jeton": "court"})
+
 
 class EmploiTest(unittest.TestCase):
 
@@ -353,7 +493,8 @@ class ExportTest(_Base):
         from openpyxl import load_workbook
         ws = load_workbook(fichier).active
         self.assertEqual(ws.max_row, 2)
-        self.assertEqual(ws.cell(2, 2).value, "Durand")
+        self.assertEqual(ws.cell(2, 3).value, "Durand")
+        self.assertEqual(ws.cell(2, 10).value, "Niveau III, Échelon 2")
 
 
 if __name__ == "__main__":

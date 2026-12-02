@@ -2,8 +2,8 @@
 
 Les consultations lisent cette copie et non Silae : elles marchent même quand
 l'API ne répond pas, et disent de quand date la copie. Liste blanche de
-colonnes — jamais de numéro de sécurité sociale, de date de naissance ni
-d'adresse postale."""
+colonnes — jamais de numéro de sécurité sociale, de nationalité, de titre de
+séjour ni de montant."""
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -21,10 +21,24 @@ CREATE TABLE IF NOT EXISTS salaries (
     mel TEXT NOT NULL DEFAULT '',
     mel_perso TEXT NOT NULL DEFAULT '',
     telephone TEXT NOT NULL DEFAULT '',
-    emploi TEXT NOT NULL DEFAULT '',
+    emploi TEXT NOT NULL DEFAULT '',            -- fonction (intitulé de l'emploi)
     etablissement TEXT NOT NULL DEFAULT '',     -- nomInterne Silae
     date_entree TEXT NOT NULL DEFAULT '',
     vu_le TEXT NOT NULL,
+    civilite TEXT NOT NULL DEFAULT '',
+    date_naissance TEXT NOT NULL DEFAULT '',
+    ville_naissance TEXT NOT NULL DEFAULT '',
+    adresse TEXT NOT NULL DEFAULT '',
+    complement_adresse TEXT NOT NULL DEFAULT '',
+    code_postal TEXT NOT NULL DEFAULT '',
+    ville TEXT NOT NULL DEFAULT '',
+    pays TEXT NOT NULL DEFAULT '',
+    type_contrat TEXT NOT NULL DEFAULT '',
+    niveau_echelon TEXT NOT NULL DEFAULT '',
+    division TEXT NOT NULL DEFAULT '',          -- axe analytique (SILAE_AXE_DIVISION)
+    service TEXT NOT NULL DEFAULT '',           -- axe analytique (SILAE_AXE_SERVICE)
+    axes TEXT NOT NULL DEFAULT '{}',            -- tous les axes, JSON {axe: libellé}
+    date_sortie TEXT NOT NULL DEFAULT '',       -- fin prévue de l'emploi (CDD…)
     PRIMARY KEY (dossier, matricule)
 );
 -- Établissements Silae. `libelle` : nom d'affichage choisi localement (le
@@ -60,7 +74,23 @@ def connexion():
     conn = sqlite3.connect(fichier, timeout=15)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _complete(conn)
     return conn
+
+
+COLONNES = ("civilite", "date_naissance", "ville_naissance", "adresse", "complement_adresse",
+            "code_postal", "ville", "pays", "type_contrat", "niveau_echelon", "division",
+            "service", "axes", "date_sortie")
+
+
+def _complete(conn):
+    """Ajoute à une base d'avant les colonnes d'identité qui lui manquent."""
+    presentes = {r[1] for r in conn.execute("PRAGMA table_info(salaries)")}
+    for col in COLONNES:
+        if col not in presentes:
+            defaut = "'{}'" if col == "axes" else "''"
+            conn.execute(f"ALTER TABLE salaries ADD COLUMN {col} TEXT NOT NULL DEFAULT {defaut}")
+    conn.commit()
 
 
 @contextmanager
