@@ -22,7 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import date
+from datetime import date, datetime
 
 
 URL_API = "https://payroll-api.silae.fr/payroll"
@@ -190,7 +190,9 @@ def appel(cfg, chemin, corps, dossier=None):
 
 
 def _date_api(d):
-    return f"{d.isoformat()}T00:00:00.00Z"
+    """Format des exemples de la documentation, sans fuseau : un « Z » ferait
+    lire minuit UTC, soit 1 h ou 2 h du matin à Paris."""
+    return f"{d.isoformat()}T00:00:00"
 
 
 def _date_lue(valeur):
@@ -203,29 +205,55 @@ def _date_lue(valeur):
         return None
 
 
+def en_maintenance(maintenant=None):
+    """Silae se met à jour chaque nuit de 1 h à 5 h (heure de Paris) : les
+    appels y échouent souvent."""
+    if maintenant is None:
+        try:
+            from zoneinfo import ZoneInfo
+            maintenant = datetime.now(ZoneInfo("Europe/Paris"))
+        except Exception:                            # noqa: BLE001
+            maintenant = datetime.now()
+    return 1 <= maintenant.hour < 5
+
+
+def _liste(rep, cle, chemin):
+    """La liste `cle` de la réponse. Clé absente = format inattendu : on lève
+    plutôt que de prendre une liste vide, qui viderait la copie locale."""
+    if not isinstance(rep, dict) or cle not in rep:
+        recues = ", ".join(sorted(rep)) if isinstance(rep, dict) else type(rep).__name__
+        raise SilaeErreur(f"{chemin.rsplit('/', 1)[-1]} : réponse inattendue,"
+                          f" « {cle} » absent (reçu : {recues or 'rien'})")
+    return rep[cle] or []
+
+
 # ---------------------------------------------------------- lecture Silae
 
 def etablissements(cfg, dossier):
-    rep = appel(cfg, "/v1/FicheSociete/ListeEtablissementsDossierPaie",
-                {"numeroDossier": dossier}, dossier)
+    chemin = "/v1/FicheSociete/ListeEtablissementsDossierPaie"
+    rep = appel(cfg, chemin, {"numeroDossier": dossier}, dossier)
     return [{"nom_interne": (e.get("nomInterne") or "").strip(),
              "siret": (e.get("siret") or "").strip(),
              "principal": 1 if e.get("etablissementPrincipal") else 0}
-            for e in rep.get("informationsEtablissements") or []
+            for e in _liste(rep, "informationsEtablissements", chemin)
             if (e.get("nomInterne") or "").strip()]
 
 
 def salaries_actifs(cfg, dossier, jour):
-    rep = appel(cfg, "/v1/InfosSalaries/ListeSalaries",
+    chemin = "/v1/InfosSalaries/ListeSalaries"
+    rep = appel(cfg, chemin,
                 {"listeSalariesOptions": {"optionActifALaDate": _date_api(jour)},
                  "numeroDossier": dossier}, dossier)
-    return rep.get("listeSalariesInformations") or []
+    return _liste(rep, "listeSalariesInformations", chemin)
 
 
 def fiche(cfg, dossier, matricule):
     rep = appel(cfg, "/v1/InfosSalaries/LectureInformationsSalarie",
                 {"matricule": matricule, "numeroDossier": dossier}, dossier)
-    return rep.get("salarie") or {}
+    salarie = rep.get("salarie") if isinstance(rep, dict) else None
+    if not isinstance(salarie, dict):
+        raise SilaeErreur("LectureInformationsSalarie : réponse inattendue, « salarie » absent")
+    return salarie
 
 
 def emploi_en_cours(emplois, jour):
@@ -246,9 +274,12 @@ def emploi_en_cours(emplois, jour):
 
 
 def emplois(cfg, dossier, matricule):
-    rep = appel(cfg, "/v1/SalarieEmplois/ListeSalarieEmplois",
-                {"matriculeSalarie": matricule, "numeroDossier": dossier}, dossier)
-    return rep.get("listeSalarieEmplois") or []
+    """Emplois en cours ET archivés (`typeEmplois` 1) : `emploi_en_cours`
+    choisit, et retombe sur le plus récent si aucun n'est en cours."""
+    chemin = "/v1/SalarieEmplois/ListeSalarieEmplois"
+    rep = appel(cfg, chemin, {"typeEmplois": 1, "matriculeSalarie": matricule,
+                              "numeroDossier": dossier}, dossier)
+    return _liste(rep, "listeSalarieEmplois", chemin)
 
 
 def _garde(source):

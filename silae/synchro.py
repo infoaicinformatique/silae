@@ -5,6 +5,9 @@
   précédentes restent telles quelles.
 - **Une fiche illisible n'écarte pas le salarié** : il garde ce que
   `ListeSalaries` donnait (nom affiché, courriels) et l'échec est compté.
+- **Zéro salarié n'efface pas une copie non vide** : un dossier ne se vide
+  pas d'un jour à l'autre ; c'est bien plus probablement un droit retiré ou
+  une réponse mal comprise. La copie reste, l'échec est signalé.
 - `synchronise()` ne lève jamais : elle tourne dans une tâche planifiée
   qu'une exception arrêterait sans bruit.
 """
@@ -32,6 +35,12 @@ def synchronise_dossier(cfg, dossier, jour=None):
         if probleme:
             problemes.append(probleme)
     with base() as conn:
+        if not lignes:
+            avant = conn.execute("SELECT COUNT(*) FROM salaries WHERE dossier=?",
+                                 (dossier,)).fetchone()[0]
+            if avant:
+                raise SilaeErreur(f"Silae ne renvoie aucun salarié actif alors que la"
+                                  f" copie en compte {avant} : copie conservée")
         for e in etabs:
             conn.execute(
                 "INSERT INTO etablissements (dossier, nom_interne, siret, principal, vu_le)"
@@ -99,7 +108,7 @@ def synchronise_si_du(maintenant=None):
     une heure après un échec. Renvoie le résumé, ou None si rien n'était dû."""
     try:
         cfg = api.get_config()
-        if not api.configure(cfg):
+        if not api.configure(cfg) or api.en_maintenance():
             return None
         maintenant = maintenant or datetime.utcnow()
         e = dernier_etat()

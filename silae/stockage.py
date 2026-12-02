@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS salaries (
     PRIMARY KEY (dossier, matricule)
 );
 -- Établissements Silae. `libelle` : nom d'affichage choisi localement (le
--- restaurant, le site…) ; vide = on affiche le nom interne Silae. Il survit
+-- site, l'agence…) ; vide = on affiche le nom interne Silae. Il survit
 -- aux synchronisations.
 CREATE TABLE IF NOT EXISTS etablissements (
     dossier TEXT NOT NULL,

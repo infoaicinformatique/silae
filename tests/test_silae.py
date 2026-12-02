@@ -13,7 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from silae import api, export, stockage, synchro          # noqa: E402
+from silae import api, essai, export, stockage, synchro          # noqa: E402
 from silae.__main__ import main                            # noqa: E402
 from silae.envfile import charge                           # noqa: E402
 
@@ -27,9 +27,11 @@ class FauxSilae:
     """L'API, en mémoire. `salaries` : matricule → (fiche, emplois).
     `pannes` : chemins qui répondent 500."""
 
-    def __init__(self, salaries, etabs=(("Cuisine", "111"), ("Plage", "222")), pannes=()):
+    def __init__(self, salaries, etabs=(("Cuisine", "111"), ("Plage", "222")), pannes=(),
+                 renomme=None):
         self.salaries, self.etabs, self.pannes = salaries, etabs, set(pannes)
-        self.appels, self.jetons = [], 0
+        self.renomme = renomme or {}      # clé de réponse → autre nom (format changé)
+        self.appels, self.corps, self.jetons = [], [], 0
 
     def __call__(self, methode, url, corps, entetes):
         if url == api.URL_JETON:
@@ -40,6 +42,7 @@ class FauxSilae:
         if chemin in self.pannes:
             return 500, json.dumps({"errors": [{"code": "X", "message": "panne"}]}).encode()
         req = json.loads(corps)
+        self.corps.append((chemin, req))
         if chemin.endswith("ListeEtablissementsDossierPaie"):
             rep = {"informationsEtablissements": [
                 {"nomInterne": n, "siret": s, "etablissementPrincipal": i == 0}
@@ -59,6 +62,7 @@ class FauxSilae:
             rep = {"listeSalarieEmplois": self.salaries[req["matriculeSalarie"]][1]}
         else:
             return 404, b"{}"
+        rep = {self.renomme.get(k, k): v for k, v in rep.items()}
         return 200, json.dumps(rep).encode()
 
 
@@ -185,10 +189,10 @@ class SynchronisationTest(_Base):
 
     def test_le_libelle_survit_a_la_synchronisation(self):
         self._sync(FauxSilae(_deux()))
-        self.assertEqual(stockage.pose_libelle("D1", "Cuisine", "Restaurant Mer"), 1)
+        self.assertEqual(stockage.pose_libelle("D1", "Cuisine", "Site Mer"), 1)
         self._sync(FauxSilae(_deux()))
-        self.assertEqual(self._salaries()["M1"]["site"], "Restaurant Mer")
-        self.assertEqual(len(stockage.salaries("restaurant mer")), 1)
+        self.assertEqual(self._salaries()["M1"]["site"], "Site Mer")
+        self.assertEqual(len(stockage.salaries("site mer")), 1)
         self.assertEqual(len(stockage.salaries("cuisine")), 1)
 
     def test_effectifs_par_etablissement(self):
@@ -197,6 +201,99 @@ class SynchronisationTest(_Base):
         self.assertEqual({l["nom_interne"]: l["effectif"] for l in lignes},
                          {"Cuisine": 1, "Plage": 1, "Vide": 0})
         self.assertEqual(sans, 0)
+
+    def test_le_format_des_requetes(self):
+        faux = FauxSilae(_deux())
+        self._sync(faux)
+        corps = dict(faux.corps)
+        self.assertEqual(corps["/v1/InfosSalaries/ListeSalaries"]["listeSalariesOptions"],
+                         {"optionActifALaDate": "2026-12-02T00:00:00"})
+        self.assertEqual(corps["/v1/SalarieEmplois/ListeSalarieEmplois"]["typeEmplois"], 1)
+
+    def test_une_reponse_mal_formee_ne_vide_rien(self):
+        self._sync(FauxSilae(_deux()))
+        resume = self._sync(FauxSilae(_deux(), renomme={"listeSalariesInformations": "autre"}))
+        self.assertIn("réponse inattendue", resume)
+        self.assertIn("autre", resume, "les clés reçues sont dites")
+        self.assertEqual(set(self._salaries()), {"M1", "M2"})
+
+    def test_zero_salarie_ne_vide_pas_une_copie(self):
+        self._sync(FauxSilae(_deux()))
+        resume = self._sync(FauxSilae({}))
+        self.assertIn("copie conservée", resume)
+        self.assertEqual(set(self._salaries()), {"M1", "M2"})
+        self.assertEqual(stockage.dernier_etat()["dernier_ok"], 0)
+
+    def test_zero_salarie_sur_un_dossier_neuf_passe(self):
+        self.assertIn("0 salarié", self._sync(FauxSilae({})))
+        self.assertEqual(stockage.dernier_etat()["dernier_ok"], 1)
+
+
+class MaintenanceTest(_Base):
+
+    def test_creneau_de_nuit(self):
+        self.assertTrue(api.en_maintenance(datetime(2026, 12, 2, 1, 0)))
+        self.assertTrue(api.en_maintenance(datetime(2026, 12, 2, 4, 59)))
+        self.assertFalse(api.en_maintenance(datetime(2026, 12, 2, 5, 0)))
+        self.assertFalse(api.en_maintenance(datetime(2026, 12, 2, 0, 59)))
+
+    def test_la_tache_planifiee_n_appelle_pas_la_nuit(self):
+        with mock.patch.dict(os.environ, ENV), \
+                mock.patch.object(api, "en_maintenance", lambda: True), \
+                mock.patch.object(synchro, "synchronise", lambda cfg: self.fail("appelé")):
+            self.assertIsNone(synchro.synchronise_si_du())
+
+
+class EssaiTest(_Base):
+
+    def _essai(self, faux, nombre=3):
+        lignes = []
+        with mock.patch.object(api, "_http", faux), \
+                mock.patch.object(api, "en_maintenance", lambda: False):
+            n = essai.essai(self.cfg, nombre, JOUR, lignes.append)
+        return n, "\n".join(lignes)
+
+    def test_tout_passe_et_rien_n_est_ecrit(self):
+        faux = FauxSilae(_deux())
+        n, texte = self._essai(faux)
+        self.assertEqual(n, 0, texte)
+        self.assertIn("2 salarié(s) actif(s)", texte)
+        self.assertIn("Martin Léa", texte)
+        self.assertIn("tout passe", texte)
+        self.assertNotIn(NIR, texte)
+        self.assertNotIn("TresSecret", texte)
+        self.assertFalse(os.path.exists(stockage.chemin()), "l'essai n'ouvre pas la base")
+
+    def test_l_echantillon_limite_les_appels(self):
+        faux = FauxSilae(_deux())
+        self._essai(faux, nombre=1)
+        fiches = [c for c, _ in faux.appels if c.endswith("LectureInformationsSalarie")]
+        self.assertEqual(len(fiches), 1)
+
+    def test_un_champ_absent_est_signale(self):
+        salaries = _deux()
+        for fiche, emplois in salaries.values():
+            del fiche["telPortable"]
+        n, texte = self._essai(FauxSilae(salaries))
+        self.assertEqual(n, 2)
+        self.assertIn("champ(s) absent(s) de la réponse : telPortable", texte)
+
+    def test_etablissement_inconnu_signale(self):
+        n, texte = self._essai(FauxSilae(_deux(), etabs=(("Cuisine", "1"),)))
+        self.assertEqual(n, 1)
+        self.assertIn("« Plage » absent", texte)
+
+    def test_authentification_refusee_avec_conseil(self):
+        def faux(methode, url, corps, entetes):
+            return 400, json.dumps({"error": "invalid_client", "error_description":
+                                    "AADB2C90018: The client id 'x' is not registered"}).encode()
+        n, texte = self._essai(faux)
+        self.assertEqual(n, 1)
+        self.assertIn("SILAE_CLIENT_ID inconnu", texte)
+
+    def test_la_commande_sans_configuration(self):
+        with mock.patch.dict(os.environ, {k: "" for k in ENV}), mock.patch("sys.stdout"):
+            self.assertEqual(main(["essai"]), 1)
 
 
 class EmploiTest(unittest.TestCase):
@@ -222,6 +319,7 @@ class RythmeTest(_Base):
 
         def du(quand=None):
             with mock.patch.dict(os.environ, ENV), \
+                    mock.patch.object(api, "en_maintenance", lambda: False), \
                     mock.patch.object(synchro, "synchronise", lambda cfg: appels.append(1)):
                 synchro.synchronise_si_du(quand)
             return len(appels)

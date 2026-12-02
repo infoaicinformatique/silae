@@ -1,6 +1,8 @@
 """Ligne de commande : `python3 -m silae <commande>`.
 
   etat                       réglages (sans secret) et dernière synchronisation
+  essai [NOMBRE]             essai à blanc contre Silae (rien n'est écrit),
+                             sur NOMBRE salariés par dossier (3 par défaut)
   synchronise                recopie les salariés actifs depuis Silae
   synchronise-si-du          idem, au plus une fois par jour (tâche planifiée)
   effectifs                  effectif par établissement
@@ -11,7 +13,7 @@
 """
 import sys
 
-from . import api, export, stockage, synchro
+from . import api, essai, export, stockage, synchro
 from .envfile import charge
 
 
@@ -60,7 +62,12 @@ def main(argv=None):
     cmd, args = argv[0], argv[1:]
     if cmd == "etat":
         return _etat()
+    if cmd == "essai":
+        nombre = int(args[0]) if args and args[0].isdigit() else 3
+        return 1 if essai.essai(nombre=nombre) else 0
     if cmd == "synchronise":
+        if api.en_maintenance():
+            print("Attention : Silae est en maintenance de 1 h à 5 h.", file=sys.stderr)
         resume = synchro.synchronise()
         print(resume)
         return 0 if stockage.dernier_etat().get("dernier_ok") else 1
