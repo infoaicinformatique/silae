@@ -10,7 +10,7 @@ par une **petite API HTTP en lecture seule**.
 | Adresse (voie, complément, code postal, ville, pays) | idem |
 | Date et ville de naissance | idem |
 | Téléphone, courriel pro et perso | idem |
-| Site (établissement), fonction, dates d'entrée et de sortie | `ListeSalarieEmplois` (emploi en cours) + début du contrat de la fiche |
+| Site (établissement), fonction, dates d'entrée et de sortie | emploi en cours, dans la même fiche |
 | Type de contrat, niveau-échelon | `SalarieSyntheseCarriere` (coefficients de la convention collective) |
 | Division, service | `LectureAxesAnalytiquesSalaries` (axes analytiques, noms réglables) |
 
@@ -19,6 +19,24 @@ séjour, situation familiale, contact d'urgence, données de santé, salaire et
 taux horaire, bien que présents dans les réponses Silae (liste blanche :
 `silae/api.py`, `_garde` / `_garde_carriere`). La date de sortie est la fin
 prévue de l'emploi en cours (CDD…), vide pour un CDI.
+
+## Sens unique : Silae → extérieur, rien n'entre dans Silae
+
+Le connecteur **ne fait que lire** Silae. Deux verrous indépendants :
+
+1. **Dans le code** : `silae/api.py` n'accepte que les 5 fonctions de lecture
+   de `LECTURES`. Tout autre chemin est refusé avant même la demande de
+   jeton, sans contacter Silae (testé). `ListeSalarieEmplois` en est exclue
+   à dessein : sa documentation indique qu'elle « initialise l'identifiant
+   emploi » dans la fiche salarié, c'est-à-dire qu'elle écrit.
+2. **Chez Silae** (à demander au gestionnaire de paie) : la configuration
+   d'accès API ne doit autoriser **que le groupe de fonctions DATA001**
+   (lecture). Les écritures de Silae (création d'emploi, ajout d'heures,
+   modification de fiche…) sont dans le groupe **MODIF01** : ne pas le
+   cocher. Silae refusera alors toute écriture, quel que soit le client.
+
+L'API HTTP locale est elle aussi en lecture seule (seul `GET` ; toute autre
+méthode répond 405) et ne parle jamais à Silae : elle sert la copie locale.
 
 ## Installation
 
@@ -30,7 +48,7 @@ cp .env.example .env   # puis renseigner les accès API
 Les accès se créent en trois temps :
 
 1. le gestionnaire de paie crée une **configuration d'accès API** sur les
-   dossiers concernés, dans Silae ;
+   dossiers concernés, dans Silae, avec le **seul groupe DATA001** ;
 2. le **Portail API Silae** (api-portal.silae.fr) donne le ClientID, le
    ClientSecret et la clé d'abonnement ;
 3. ils vont dans `.env` avec les numéros de dossier (`SILAE_DOSSIERS`).
@@ -130,14 +148,13 @@ Base `https://payroll-api.silae.fr/payroll`, POST JSON, en-têtes
 |---|---|
 | `/v1/FicheSociete/ListeEtablissementsDossierPaie` | établissements (nom interne, SIRET) |
 | `/v1/InfosSalaries/ListeSalaries` | salariés actifs à la date du jour |
-| `/v1/InfosSalaries/LectureInformationsSalarie` | nom, prénom, courriels, téléphone |
-| `/v1/SalarieEmplois/ListeSalarieEmplois` | emploi et établissement (`typeEmplois` 1 : en cours et archivés) |
+| `/v1/InfosSalaries/LectureInformationsSalarie` | identité, adresse, naissance, contact, emploi en cours |
 | `/v1/InfosSalaries/SalarieSyntheseCarriere` | type de contrat, niveau-échelon |
 | `/v1/AxesAnalytiques/LectureAxesAnalytiquesSalaries` | division, service (un appel par dossier) |
 
 Formats revérifiés le 2026-12-02 contre la documentation en ligne
 (silae-api.document360.io) ; les adresses d'authentification, le scope et
-l'API répondent. Trois appels par salarié : prévoir quelques minutes pour
+l'API répondent. Deux appels par salarié : prévoir quelques minutes pour
 quelques centaines de salariés. **Pas encore éprouvé avec de vrais accès** :
 c'est le rôle de `essai`.
 
