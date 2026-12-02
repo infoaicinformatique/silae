@@ -8,8 +8,7 @@ courriel professionnel et personnel, téléphone et date d'entrée.
 la nationalité et l'adresse postale, présents dans la fiche Silae, ne sont
 jamais enregistrés (`silae/api.py`, `CHAMPS` / `_garde`).
 
-Extrait du projet *restaurant-dashboard* (module `silae.py`), rendu autonome :
-pas de serveur web, une ligne de commande et une base SQLite locale.
+Pas de serveur web : une ligne de commande et une base SQLite locale.
 
 ## Installation
 
@@ -29,18 +28,34 @@ Les accès se créent en trois temps :
 ## Utilisation
 
 ```bash
+python3 -m silae essai                 # essai à blanc contre Silae, n'écrit rien
 python3 -m silae etat                  # réglages (sans secret), dernière synchro
 python3 -m silae synchronise           # recopie les salariés actifs
 python3 -m silae effectifs             # effectif par établissement
 python3 -m silae liste                 # tous les salariés
 python3 -m silae liste "Cuisine"       # ceux d'un établissement
 python3 -m silae export effectifs.xlsx # classeur Excel
-python3 -m silae libelle D1 Cuisine "Restaurant Mer"   # nom d'affichage
+python3 -m silae libelle 12345 "ETAB NORD" "Agence de Nice"   # nom d'affichage
 ```
 
 Pour une mise à jour quotidienne : `deploy/silae-synchro.timer` (systemd), ou
 une ligne cron horaire sur `python3 -m silae synchronise-si-du`, qui ne
-contacte Silae qu'une fois par jour (une heure après un échec).
+contacte Silae qu'une fois par jour (une heure après un échec) et jamais
+pendant la maintenance nocturne de Silae (1 h – 5 h, heure de Paris).
+
+## Première synchronisation réelle
+
+1. Remplir `.env` (les quatre variables `SILAE_…`).
+2. `python3 -m silae essai` : authentification, établissements, liste des
+   salariés, puis fiche et emplois de **3 salariés par dossier**
+   (`essai 10` pour en prendre 10). **Rien n'est écrit.** Chaque étape dit
+   `[OK]` ou `[!!]` avec la piste à suivre (ClientID inconnu, secret expiré,
+   clé d'abonnement d'une autre configuration, droits insuffisants…). L'essai
+   vérifie aussi que les réponses ont bien les champs attendus (seuls des
+   noms de champs sont affichés, jamais leurs valeurs), et estime la durée
+   de la synchronisation complète.
+3. Quand le bilan dit « tout passe » : `python3 -m silae synchronise`, puis
+   `effectifs` pour comparer avec les effectifs connus dans Silae.
 
 ## Comment ça se comporte
 
@@ -48,6 +63,8 @@ contacte Silae qu'une fois par jour (une heure après un échec).
   salarié parti disparaît à la synchronisation suivante.
 - **Une panne ne vide rien** : si Silae ne répond pas pour un dossier, sa copie
   précédente reste en place, et `etat` dit que la dernière tentative a échoué.
+  Il en va de même si la réponse n'a pas la forme attendue (liste absente),
+  ou si Silae renvoie soudain zéro salarié pour un dossier qui en comptait.
 - **L'établissement est celui de l'emploi en cours** (commencé, pas terminé,
   pas archivé ; à défaut le plus récent) — jamais le premier de la liste.
 - **Une fiche illisible n'écarte personne** : le salarié garde le nom et les
@@ -66,11 +83,13 @@ Base `https://payroll-api.silae.fr/payroll`, POST JSON, en-têtes
 | `/v1/FicheSociete/ListeEtablissementsDossierPaie` | établissements (nom interne, SIRET) |
 | `/v1/InfosSalaries/ListeSalaries` | salariés actifs à la date du jour |
 | `/v1/InfosSalaries/LectureInformationsSalarie` | nom, prénom, courriels, téléphone |
-| `/v1/SalarieEmplois/ListeSalarieEmplois` | emploi et établissement en cours |
+| `/v1/SalarieEmplois/ListeSalarieEmplois` | emploi et établissement (`typeEmplois` 1 : en cours et archivés) |
 
-Les formats viennent du fichier OpenAPI officiel (2026-11-13, documentation
-sur silae-api.document360.io). **Pas encore éprouvé contre le vrai Silae** :
-la première synchronisation réelle sert de vérification.
+Formats revérifiés le 2026-12-02 contre la documentation en ligne
+(silae-api.document360.io) ; les adresses d'authentification, le scope et
+l'API répondent. Deux appels par salarié : prévoir quelques minutes pour
+quelques centaines de salariés. **Pas encore éprouvé avec de vrais accès** :
+c'est le rôle de `essai`.
 
 ## Tests
 
