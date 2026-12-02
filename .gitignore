@@ -5,3 +5,5 @@ data/
 *.xlsx
 __pycache__/
 *.pyc
+# Skill assemblé (outils/construire_skill.py)
+dist/

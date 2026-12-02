@@ -172,3 +172,20 @@ python3 run_tests.py
 `data/` (la base) et `.env` (les secrets) sont exclus du dépôt. La base contient
 des données personnelles : la protéger comme le reste du système de paie, et ne
 pas en recopier le contenu ailleurs que pour joindre les équipes.
+
+## Skill « silae-identites » (réutiliser le connecteur ailleurs)
+
+`skill/silae-identites/` est un skill Claude qui apprend à intégrer ce
+connecteur dans un autre projet : par l'API HTTP (tout langage, n8n…), en
+embarquant le paquet Python, ou en le portant, toujours en lecture seule et
+avec la même liste blanche. Il ne contient dans le dépôt que ses textes ;
+le code y est copié à l'assemblage, et ses tests sont relancés sur la copie :
+
+```bash
+python3 outils/construire_skill.py
+```
+
+Produit `dist/silae-identites.skill` (à importer dans Claude : Paramètres →
+Capacités → Skills) et `dist/silae-identites/` (à copier dans
+`~/.claude/skills/` pour Claude Code, ou dans `.claude/skills/` d'un projet).
+Relancer l'assemblage après toute modification du connecteur.
